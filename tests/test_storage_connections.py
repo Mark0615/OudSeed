@@ -139,3 +139,36 @@ def test_reauthorizing_revives_dead_connections_to_their_old_selection(session_f
 
         after = {c.external_account_id: c.status for c in list_connections(session, workspace.id)}
         assert after == {"act_1": "active", "act_2": "paused", "act_3": "paused", "act_4": "active"}
+
+
+def test_reconnect_does_not_replace_a_permanent_token(session_factory, key):
+    """A Facebook reconnect lists every account the user sees; it must not swap a
+    never-expiring system-user token back to a ~60-day OAuth token."""
+    from src.storage.repository import NEVER_EXPIRES, upsert_platform_connection
+
+    with session_scope(session_factory) as session:
+        workspace = _make_workspace(session)
+        for account_id, expiry in (("act_sys", NEVER_EXPIRES), ("act_oauth", None)):
+            conn = create_platform_connection(
+                session, workspace_id=workspace.id, platform="meta_ads", external_account_id=account_id
+            )
+            store_connection_token(conn, secret=f"old_{account_id}", key=key, expires_at=expiry)
+        session.flush()
+
+        for account_id in ("act_sys", "act_oauth"):
+            upsert_platform_connection(
+                session,
+                workspace_id=workspace.id,
+                platform="meta_ads",
+                external_account_id=account_id,
+                account_name="Renamed",
+                token="user_tok",
+                key=key,
+                mark_active=False,
+            )
+
+        by_id = {c.external_account_id: c for c in list_connections(session, workspace.id)}
+        assert read_connection_token(by_id["act_sys"], key=key) == "old_act_sys"
+        assert by_id["act_sys"].token_expires_at.year == 9999
+        assert by_id["act_sys"].account_name == "Renamed"
+        assert read_connection_token(by_id["act_oauth"], key=key) == "user_tok"
