@@ -60,6 +60,7 @@ def get_meta_ads_oauth() -> MetaAdsOAuthClient:
         app_id=settings.meta_app_id,
         app_secret=settings.meta_app_secret,
         redirect_uri=settings.meta_redirect_uri,
+        config_id=settings.meta_login_config_id or None,
     )
 
 

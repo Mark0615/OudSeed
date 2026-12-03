@@ -34,6 +34,9 @@ class WebSettings:
     meta_app_id: str
     meta_app_secret: str
     meta_redirect_uri: str
+    # "Facebook Login for Business" configuration id. Business-type Meta apps
+    # authorize through a configuration instead of a scope list; empty = scopes.
+    meta_login_config_id: str
     google_ads_redirect_uri: str
     google_ads_developer_token: str
     google_ads_api_version: str
@@ -63,6 +66,7 @@ def load_web_settings() -> WebSettings:
         meta_redirect_uri=os.getenv(
             "META_OAUTH_REDIRECT_URI", "http://localhost:8765/oauth/meta/callback"
         ),
+        meta_login_config_id=os.getenv("META_LOGIN_CONFIG_ID", "").strip(),
         google_ads_redirect_uri=os.getenv(
             "GOOGLE_ADS_OAUTH_REDIRECT_URI", "http://localhost:8765/oauth/google-ads/callback"
         ),

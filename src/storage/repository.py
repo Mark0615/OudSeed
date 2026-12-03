@@ -284,7 +284,14 @@ def upsert_platform_connection(
         if account_name:
             connection.account_name = account_name
 
-    if token:
+    # A user reconnecting must not replace a permanent (system-user) token with
+    # a ~60-day OAuth one: that would quietly bring back the 60-day expiry.
+    keeps_permanent = (
+        not is_new
+        and connection.token_expires_at is not None
+        and connection.token_expires_at.year == NEVER_EXPIRES.year
+    )
+    if token and not keeps_permanent:
         store_connection_token(
             connection,
             secret=token,
@@ -300,7 +307,7 @@ def upsert_platform_connection(
     # A fresh token revives a connection whose old token died, back to the
     # selection it had: "needs_reconnect" was being synced, "error" was not.
     # Without this a reconnect stored the new token but left sync stopped.
-    if token and not is_new:
+    if token and not is_new and not keeps_permanent:
         revived = {"needs_reconnect": "active", "error": "paused"}
         connection.status = revived.get(connection.status, connection.status)
     session.flush()

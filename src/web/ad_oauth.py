@@ -121,12 +121,14 @@ class MetaAdsOAuthClient:
         *,
         scopes: tuple[str, ...] = META_SCOPES,
         timeout: float = 20.0,
+        config_id: str | None = None,
     ) -> None:
         self.app_id = app_id
         self.app_secret = app_secret
         self.redirect_uri = redirect_uri
         self.scopes = scopes
         self.timeout = timeout
+        self.config_id = config_id
 
     def authorization_url(self, state: str) -> str:
         params = {
@@ -134,8 +136,12 @@ class MetaAdsOAuthClient:
             "redirect_uri": self.redirect_uri,
             "state": state,
             "response_type": "code",
-            "scope": ",".join(self.scopes),
         }
+        if self.config_id:
+            # Facebook Login for Business: permissions come from the configuration.
+            params["config_id"] = self.config_id
+        else:
+            params["scope"] = ",".join(self.scopes)
         return f"{META_AUTH_ENDPOINT}?{urlencode(params)}"
 
     def fetch_connection(self, code: str) -> AdConnectionResult:

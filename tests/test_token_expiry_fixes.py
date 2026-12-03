@@ -57,3 +57,26 @@ def test_meta_exchange_tolerates_debug_token_failure(monkeypatch):
     monkeypatch.setattr(ad_oauth.httpx, "get", fake_get)
     client = ad_oauth.MetaAdsOAuthClient("app", "secret", "uri")
     assert client._exchange_for_long_lived("short") == ("long", None)
+
+
+def test_meta_authorization_url_uses_config_id_for_business_apps():
+    from urllib.parse import parse_qs, urlparse
+
+    from src.web.ad_oauth import MetaAdsOAuthClient
+
+    plain = parse_qs(urlparse(MetaAdsOAuthClient("app", "s", "uri").authorization_url("st")).query)
+    assert plain["scope"] == ["ads_read"] and "config_id" not in plain
+
+    business = parse_qs(
+        urlparse(MetaAdsOAuthClient("app", "s", "uri", config_id="123").authorization_url("st")).query
+    )
+    assert business["config_id"] == ["123"] and "scope" not in business
+
+
+def test_settings_read_meta_login_config_id(monkeypatch):
+    from src.web.config import load_web_settings
+
+    monkeypatch.setenv("META_LOGIN_CONFIG_ID", " 987 ")
+    assert load_web_settings().meta_login_config_id == "987"
+    monkeypatch.delenv("META_LOGIN_CONFIG_ID")
+    assert load_web_settings().meta_login_config_id == ""
