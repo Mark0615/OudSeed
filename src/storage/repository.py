@@ -297,6 +297,12 @@ def upsert_platform_connection(
     # not selected for sync, so the user opts in explicitly.
     if is_new and not mark_active:
         connection.status = "paused"
+    # A fresh token revives a connection whose old token died, back to the
+    # selection it had: "needs_reconnect" was being synced, "error" was not.
+    # Without this a reconnect stored the new token but left sync stopped.
+    if token and not is_new:
+        revived = {"needs_reconnect": "active", "error": "paused"}
+        connection.status = revived.get(connection.status, connection.status)
     session.flush()
     return connection
 

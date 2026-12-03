@@ -106,3 +106,36 @@ def test_read_token_returns_none_without_token(session_factory, key):
             session, workspace_id=workspace.id, platform="meta_ads", external_account_id="act_1"
         )
         assert read_connection_token(conn, key=key) is None
+
+
+def test_reauthorizing_revives_dead_connections_to_their_old_selection(session_factory, key):
+    from src.storage.repository import upsert_platform_connection
+
+    with session_scope(session_factory) as session:
+        workspace = _make_workspace(session)
+        statuses = {
+            "act_1": "needs_reconnect",
+            "act_2": "error",
+            "act_3": "paused",
+            "act_4": "active",
+        }
+        for account_id, status in statuses.items():
+            conn = create_platform_connection(
+                session, workspace_id=workspace.id, platform="meta_ads", external_account_id=account_id
+            )
+            conn.status = status
+        session.flush()
+
+        for account_id in statuses:
+            upsert_platform_connection(
+                session,
+                workspace_id=workspace.id,
+                platform="meta_ads",
+                external_account_id=account_id,
+                token="fresh",
+                key=key,
+                mark_active=False,
+            )
+
+        after = {c.external_account_id: c.status for c in list_connections(session, workspace.id)}
+        assert after == {"act_1": "active", "act_2": "paused", "act_3": "paused", "act_4": "active"}

@@ -202,7 +202,10 @@ def create_app() -> FastAPI:
                 views.AccountView(
                     external_account_id=c.external_account_id,
                     account_name=c.account_name or c.external_account_id,
-                    selected=c.status == "active",
+                    # A dead selected account stays checked so saving the
+                    # selection doesn't silently drop it from sync.
+                    selected=c.status in ("active", "needs_reconnect"),
+                    needs_reconnect=c.status == "needs_reconnect",
                 )
                 for c in conns
                 if c.status != "revoked"

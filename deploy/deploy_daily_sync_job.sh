@@ -75,6 +75,7 @@ SECRET_KEYS=(
   GOOGLE_OAUTH_CLIENT_SECRET
   GOOGLE_ADS_DEVELOPER_TOKEN
   DATABASE_URL
+  SMTP_PASSWORD          # alert emails when an account stops syncing
 )
 # Non-sensitive -> plain env vars (only those that are set).
 ENV_KEYS=(
@@ -87,6 +88,14 @@ ENV_KEYS=(
   BACKFILL_META_DAYS
   BACKFILL_GOOGLE_DAYS
   BACKFILL_WINDOW_DAYS
+  # Alert emails (daily sync mails the workspace owner when accounts fail or
+  # need re-authorizing). Unset -> alerts are logged but not sent.
+  SMTP_HOST
+  SMTP_PORT
+  SMTP_USERNAME
+  SMTP_FROM_EMAIL
+  SMTP_USE_TLS
+  APP_BASE_URL
 )
 
 IMAGE_URI="${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPOSITORY}/${IMAGE_NAME}:latest"

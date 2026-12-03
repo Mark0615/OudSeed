@@ -28,10 +28,12 @@ from src.connectors.google_ads import GoogleAdsConnector
 from src.connectors.meta_ads import MetaAdsConnector
 from src.destinations.bigquery import BigQueryDestination
 from src.main import _redacted_identifier, refresh_reporting_marts
+from src.notifications.email_delivery import SMTPEmailSender, load_smtp_email_config_from_env
 from src.storage.db import build_session_factory, create_db_engine, session_scope
 from src.storage.repository import (
     bind_connections_to_client,
     get_or_create_default_client,
+    get_workspace_owner_email,
     list_all_workspaces,
     list_connections,
 )
@@ -49,6 +51,10 @@ DEFAULT_LOOKBACK_DAYS = 3
 MAX_LOGGED_ERROR_CHARS = 200
 
 ConnectorFactory = Callable[[str], object]
+# (recipient, subject, body) -> None
+Notifier = Callable[[str, str, str], None]
+
+PLATFORM_LABELS = {"meta_ads": "Meta", "google_ads": "Google Ads"}
 
 
 @dataclass(frozen=True)
@@ -58,6 +64,7 @@ class AccountFailure:
     platform: str
     account_id: str
     error: str
+    account_name: str = ""
 
 
 @dataclass(frozen=True)
@@ -71,6 +78,14 @@ class WorkspaceSyncResult:
     status: str  # "synced" | "skipped" (no active accounts) | "error"
     detail: str = ""
     failures: tuple[AccountFailure, ...] = field(default_factory=tuple)
+    # Selected accounts whose token died ("platform: name"). The sync skips
+    # them, so without this they vanish silently — Meta went dark for a month
+    # (2026-11-02) while every run reported success.
+    needs_reconnect: tuple[str, ...] = ()
+
+    @property
+    def needs_attention(self) -> bool:
+        return bool(self.failures or self.needs_reconnect or self.status == "error")
 
 
 def make_meta_factory() -> ConnectorFactory:
@@ -108,12 +123,19 @@ def sync_all_workspaces(
     results: list[WorkspaceSyncResult] = []
     for workspace in list_all_workspaces(session):
         try:
-            active = [
-                c for c in list_connections(session, workspace.id) if c.status == "active"
-            ]
+            connections = list_connections(session, workspace.id)
+            active = [c for c in connections if c.status == "active"]
+            needs_reconnect = tuple(
+                f"{PLATFORM_LABELS.get(c.platform, c.platform)}: "
+                f"{c.account_name or _redacted_identifier(c.external_account_id)}"
+                for c in connections
+                if c.status == "needs_reconnect"
+            )
             if not active:
                 results.append(
-                    WorkspaceSyncResult(workspace.id, 0, 0, 0, "skipped")
+                    WorkspaceSyncResult(
+                        workspace.id, 0, 0, 0, "skipped", needs_reconnect=needs_reconnect
+                    )
                 )
                 continue
 
@@ -130,8 +152,14 @@ def sync_all_workspaces(
                 google_connector_factory=google_connector_factory,
                 token_key=encryption_key,
             )
+            names = {c.external_account_id: c.account_name or "" for c in active}
             failures = tuple(
-                AccountFailure(r.platform, r.account_id, (r.error or "")[:MAX_LOGGED_ERROR_CHARS])
+                AccountFailure(
+                    r.platform,
+                    r.account_id,
+                    (r.error or "")[:MAX_LOGGED_ERROR_CHARS],
+                    names.get(r.account_id, ""),
+                )
                 for r in outcome.failed
             )
             # A failing account is the signal this job exists to surface — an
@@ -152,6 +180,7 @@ def sync_all_workspaces(
                     len(outcome.failed),
                     "synced",
                     failures=failures,
+                    needs_reconnect=needs_reconnect,
                 )
             )
         except Exception as exc:
@@ -160,6 +189,72 @@ def sync_all_workspaces(
                 WorkspaceSyncResult(workspace.id, 0, 0, 0, "error", type(exc).__name__)
             )
     return results
+
+
+ALERT_SUBJECT = "OudSeed｜廣告資料同步異常，需要處理"
+
+
+def _alert_body(result: WorkspaceSyncResult, *, window: str, app_base_url: str) -> str:
+    """Plain-text alert telling the owner what broke and what to do."""
+    lines = [f"今天的每日同步（資料區間 {window}）有帳號沒有更新到資料：", ""]
+    if result.needs_reconnect:
+        lines += [
+            "【需要重新授權】這些帳號的授權已失效，同步已暫停：",
+            *(f"  • {name}" for name in result.needs_reconnect),
+            "  → 到 OudSeed 網站的 Connections，按該平台卡片上的「Reconnect」重新授權即可恢復。",
+            "",
+        ]
+    if result.failures:
+        lines.append("【同步失敗】這些帳號今天抓資料失敗：")
+        for f in result.failures:
+            label = PLATFORM_LABELS.get(f.platform, f.platform)
+            name = f.account_name or _redacted_identifier(f.account_id)
+            lines.append(f"  • {label}: {name} — {f.error[:120]}")
+        lines += ["  → 若錯誤和授權/token 有關，請重新授權；其他錯誤明天會自動重試。", ""]
+    if result.status == "error":
+        lines += [f"【整個工作區同步失敗】{result.detail or '未知錯誤'}，明天會自動重試。", ""]
+    if app_base_url:
+        lines += [f"OudSeed：{app_base_url.rstrip('/')}/", ""]
+    lines += ["問題解決前，每天同步後都會再寄一次這封信。", "", "-- ", "OudSeed"]
+    return "\n".join(lines)
+
+
+def send_sync_alerts(
+    results: list[WorkspaceSyncResult],
+    *,
+    session: Session,
+    send: Notifier,
+    window: str,
+    app_base_url: str = "",
+) -> int:
+    """Email each affected workspace owner. Best-effort; returns emails sent."""
+    sent = 0
+    for result in results:
+        if not result.needs_attention:
+            continue
+        recipient = get_workspace_owner_email(session, result.workspace_id)
+        if not recipient:
+            print("event=daily_sync_alert_skipped reason=no_owner_email", flush=True)
+            continue
+        try:
+            send(recipient, ALERT_SUBJECT, _alert_body(result, window=window, app_base_url=app_base_url))
+        except Exception as exc:  # noqa: BLE001 - log the type only, never secrets
+            print(f"event=daily_sync_alert_failed error={type(exc).__name__}", flush=True)
+            continue
+        sent += 1
+    return sent
+
+
+def _build_notifier() -> Notifier:
+    """SMTP-backed notifier, or a logged no-op when mail isn't configured."""
+    try:
+        sender = SMTPEmailSender(load_smtp_email_config_from_env())
+    except ValueError as exc:
+        print(f"event=daily_sync_alert_unconfigured error={exc}", flush=True)
+        return lambda recipient, subject, body: None
+    return lambda recipient, subject, body: sender.send(
+        recipient=recipient, subject=subject, body=body
+    )
 
 
 def _required_env(name: str) -> str:
@@ -205,6 +300,15 @@ def main() -> None:
             end_date=end_date,
             encryption_key=os.getenv("TOKEN_ENCRYPTION_KEY"),
         )
+        alerts_sent = 0
+        if any(r.needs_attention for r in results):
+            alerts_sent = send_sync_alerts(
+                results,
+                session=session,
+                send=_build_notifier(),
+                window=f"{start_date}..{end_date}",
+                app_base_url=os.getenv("APP_BASE_URL", ""),
+            )
 
     any_succeeded = any(r.succeeded for r in results)
     # Refresh the reporting marts/views once after data lands — best-effort so a
@@ -222,18 +326,20 @@ def main() -> None:
     errored = sum(1 for r in results if r.status == "error")
     accounts = sum(r.succeeded for r in results)
     accounts_failed = sum(r.failed for r in results)
+    needing_reconnect = sum(len(r.needs_reconnect) for r in results)
     print(
         "daily_sync_done=true "
         f"workspaces={len(results)} synced={synced} skipped={skipped} "
         f"errored={errored} accounts_synced={accounts} "
         f"accounts_failed={accounts_failed} "
+        f"accounts_needing_reconnect={needing_reconnect} alerts_sent={alerts_sent} "
         f"window={start_date}..{end_date} marts_refresh={refresh_status}"
     )
 
     # Exit non-zero so Cloud Run marks the execution failed and the problem is
     # visible. Without this a run where every ad account failed still looked
     # green, which is how an expired Meta token stayed unnoticed for weeks.
-    if accounts_failed or errored:
+    if accounts_failed or errored or needing_reconnect:
         sys.exit(1)
 
 

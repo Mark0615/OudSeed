@@ -812,3 +812,27 @@ def test_summarize_oauth_http_error_shapes():
         "500", request=req, response=httpx.Response(500, text="oops", request=req)
     )
     assert summarize_oauth_http_error(plain_err) == "HTTP 500"
+
+
+def test_card_warns_instead_of_connected_when_a_synced_token_died(ctx):
+    _sign_in(ctx.client)
+    _connect(ctx.client, start_path="/connect/meta/start", callback_path="/oauth/meta/callback")
+    ctx.client.post("/accounts/select", data={"platform": "meta_ads", "account": ["act_111"]})
+    from src.storage.db import session_scope
+    from src.storage.models import PlatformConnection
+
+    with session_scope(ctx.factory) as s:
+        s.query(PlatformConnection).filter_by(external_account_id="act_111").one().status = (
+            "needs_reconnect"
+        )
+
+    home = ctx.client.get("/").text
+    assert "Reconnect needed · 1 account stopped syncing" in home
+    assert "Connected · " not in home.split("Google Ads")[0]  # Meta card is not green
+    assert "<span class='rc'>Reconnect needed</span>" in home
+
+    # Reconnecting revives it to active without re-selecting.
+    _connect(ctx.client, start_path="/connect/meta/start", callback_path="/oauth/meta/callback")
+    by_id = {c.external_account_id: c.status for c in _all_connections(ctx.factory)}
+    assert by_id["act_111"] == "active"
+    assert by_id["act_222"] == "paused"

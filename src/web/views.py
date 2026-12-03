@@ -66,6 +66,8 @@ class AccountView:
     external_account_id: str
     account_name: str
     selected: bool
+    # Selected for sync, but its token died: sync is stopped until reconnect.
+    needs_reconnect: bool = False
 
 
 @dataclass(frozen=True)
@@ -102,6 +104,10 @@ class PlatformView:
     @property
     def selected_count(self) -> int:
         return sum(1 for a in self.accounts if a.selected)
+
+    @property
+    def needs_reconnect_count(self) -> int:
+        return sum(1 for a in self.accounts if a.needs_reconnect)
 
 
 _CSS = """
@@ -159,7 +165,9 @@ h1{font-size:27px;letter-spacing:-.02em;margin:0 0 6px}
 .tile img{width:100%;height:100%;object-fit:contain;padding:5px}
 .tile.fallback{background:#eef2f7;color:var(--slate);font-weight:800;font-size:18px;border-color:transparent}
 .scard .nm{font-weight:700}
-.scard .st{font-size:12.5px;color:var(--muted)}.scard .st.ok{color:var(--green);font-weight:700}
+.scard .st{font-size:12.5px;color:var(--muted)}.scard .st.ok{color:var(--green);font-weight:700}.scard .st.warn{color:#b42318;font-weight:700}
+.acct .rc{margin-left:8px;font-size:11.5px;font-weight:700;color:#b42318;background:#fdecea;
+  border-radius:999px;padding:2px 8px}
 .btn{display:inline-block;border:0;cursor:pointer;font-weight:700;font-size:13.5px;text-align:center;
   background:linear-gradient(135deg,#415471,#29384f);color:#fff;padding:9px 15px;border-radius:9px;box-shadow:0 6px 14px rgba(38,52,74,.18)}
 .btn.ghost{background:#fff;color:var(--slate-deep);border:1px solid var(--line);box-shadow:none}
@@ -320,7 +328,16 @@ def _tile(platform: str) -> str:
 def _source_cards(platforms: list[PlatformView]) -> str:
     cards = []
     for p in platforms:
-        if p.connected:
+        if p.needs_reconnect_count:
+            # Never show a green "Connected" over a dead token: on 2026-12-03 the
+            # card said Connected while Meta had not synced for a month.
+            n = p.needs_reconnect_count
+            st = (
+                f"<div class='st warn'>Reconnect needed · {n} account{'s' if n > 1 else ''} "
+                "stopped syncing</div>"
+            )
+            action = f"<a class='btn sm block' href='/connect/{p.slug}/start'>Reconnect</a>"
+        elif p.connected:
             st = f"<div class='st ok'>Connected · {p.selected_count}/{len(p.accounts)} syncing</div>"
             action = f"<a class='btn ghost sm block' href='/connect/{p.slug}/start'>Reconnect</a>"
         else:
@@ -348,7 +365,9 @@ def _account_form(p: PlatformView) -> str:
         items.append(
             "<label class='acct'>"
             f"<input type='checkbox' name='account' value='{ext}' {checked}>"
-            f"<span class='an'>{name}</span><span class='ai'>{ext}</span></label>"
+            f"<span class='an'>{name}</span>"
+            + ("<span class='rc'>Reconnect needed</span>" if a.needs_reconnect else "")
+            + f"<span class='ai'>{ext}</span></label>"
         )
     all_selected = "checked" if p.accounts and p.selected_count == len(p.accounts) else ""
     return (
