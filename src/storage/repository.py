@@ -7,7 +7,7 @@ workspace-scoped reads require a ``workspace_id`` to keep tenants isolated.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
@@ -144,6 +144,12 @@ def create_platform_connection(
     return connection
 
 
+# Expiry recorded for tokens that never expire (e.g. a Meta system-user token).
+# A far-future date rather than NULL: NULL means "unknown" and makes the renewal
+# job try to renew the token, which a system-user token does not support.
+NEVER_EXPIRES = datetime(9999, 12, 31, tzinfo=UTC)
+
+
 def store_connection_token(
     connection: PlatformConnection,
     *,
@@ -159,8 +165,10 @@ def store_connection_token(
     the database. By default the connection is marked ``active``.
     """
     connection.encrypted_token = encrypt_secret(secret, key=key)
-    if expires_at is not None:
-        connection.token_expires_at = expires_at
+    # Always overwrite: the expiry belongs to the token being replaced. Keeping
+    # the old value when the new one is unknown left a re-authorized connection
+    # looking expired (stale 2026-11-02 date on a token valid until 2027-02).
+    connection.token_expires_at = expires_at
     if scopes is not None:
         connection.scopes = scopes
     if mark_active:
