@@ -124,6 +124,31 @@ def test_flags_needs_reconnect_when_renewal_fails(session):
     assert "Session has expired" in results[0].error
 
 
+def test_failed_renewal_flags_only_synced_accounts(session):
+    """Unselected accounts sharing the dead token must not drown the real alert."""
+    soon = NOW + timedelta(days=1)
+    synced = _add(session, account_id="act_1", token="tok_dead", expires_at=soon)
+    unselected = _add(session, account_id="act_2", token="tok_dead", expires_at=soon, status="paused")
+    only_paused = _add(session, account_id="act_3", token="tok_other", expires_at=soon, status="paused")
+
+    def renew(token):
+        raise RuntimeError("dead")
+
+    results = renew_meta_tokens(session, renew=renew, now=NOW, encryption_key=KEY)
+
+    assert (synced.status, unselected.status, only_paused.status) == (
+        "needs_reconnect",
+        "error",
+        "error",
+    )
+    assert sorted((r.accounts, r.status) for r in results) == [
+        (0, "expired_unselected"),
+        (1, "failed"),
+    ]
+    # "error" rows are no longer retried every night.
+    assert renew_meta_tokens(session, renew=renew, now=NOW, encryption_key=KEY) == []
+
+
 def test_ignores_google_ads_connections(session):
     """Google Ads refresh tokens have no fixed expiry and must not be touched."""
     _add(

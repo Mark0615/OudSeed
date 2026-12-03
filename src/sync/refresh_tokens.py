@@ -63,7 +63,7 @@ class RenewalResult:
     """Outcome of renewing one authorization (one token, N account rows)."""
 
     accounts: int
-    status: str  # "renewed" | "failed"
+    status: str  # "renewed" | "failed" | "expired_unselected" (no synced account affected)
     error: str = ""
     # Who to tell, and which accounts to name, when renewal failed.
     workspace_id: str = ""
@@ -115,14 +115,22 @@ def renew_meta_tokens(
         except Exception as exc:
             reason = _describe(exc)
             # The token can no longer be renewed; only a fresh authorization
-            # fixes it, so stop syncing it and flag it for the user.
+            # fixes it. Only accounts that were being synced need the user's
+            # attention ("needs_reconnect" → daily alert). Unselected ones go to
+            # "error" quietly: flagging all of them used to bury the 3 synced
+            # accounts among 25 and lose which ones had been selected.
+            flagged = [c for c in connections if c.status == "active"]
             for connection in connections:
-                connection.status = "needs_reconnect"
+                connection.status = "needs_reconnect" if connection in flagged else "error"
                 _log(
                     "token_renewal_failed",
                     account_id=_redacted_identifier(connection.external_account_id),
                     error=reason,
                 )
+            if not flagged:
+                results.append(RenewalResult(0, "expired_unselected", reason))
+                continue
+            connections = flagged
             results.append(
                 RenewalResult(
                     len(connections),
