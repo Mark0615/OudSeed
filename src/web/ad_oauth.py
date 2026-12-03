@@ -12,6 +12,7 @@ a long-lived user token; Google Ads: a refresh token).
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 from urllib.parse import urlencode
 
@@ -21,6 +22,7 @@ META_API_VERSION = "v21.0"
 META_AUTH_ENDPOINT = f"https://www.facebook.com/{META_API_VERSION}/dialog/oauth"
 META_TOKEN_ENDPOINT = f"https://graph.facebook.com/{META_API_VERSION}/oauth/access_token"
 META_ADACCOUNTS_ENDPOINT = f"https://graph.facebook.com/{META_API_VERSION}/me/adaccounts"
+META_DEBUG_TOKEN_ENDPOINT = f"https://graph.facebook.com/{META_API_VERSION}/debug_token"
 
 GOOGLE_AUTH_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"
@@ -194,7 +196,31 @@ class MetaAdsOAuthClient:
             expires_in = int(expires_in) if expires_in is not None else None
         except (TypeError, ValueError):
             expires_in = None
-        return payload.get("access_token", short_token), expires_in
+        long_token = payload.get("access_token", short_token)
+        if expires_in is None:
+            # The exchange response often omits expires_in even for a ~60-day
+            # token; ask debug_token for the real deadline instead of guessing.
+            expires_in = self._lookup_expires_in(long_token)
+        return long_token, expires_in
+
+    def _lookup_expires_in(self, token: str) -> int | None:
+        """Seconds until ``token`` expires per debug_token; None if never/unknown."""
+        try:
+            resp = httpx.get(
+                META_DEBUG_TOKEN_ENDPOINT,
+                params={
+                    "input_token": token,
+                    "access_token": f"{self.app_id}|{self.app_secret}",
+                },
+                timeout=self.timeout,
+            )
+            resp.raise_for_status()
+            expires_at = int(resp.json().get("data", {}).get("expires_at") or 0)
+        except (httpx.HTTPError, ValueError, TypeError):
+            return None
+        if expires_at <= 0:  # 0 = never expires
+            return None
+        return max(expires_at - int(time.time()), 0)
 
     def _list_ad_accounts(self, token: str) -> list[AdAccount]:
         resp = httpx.get(
