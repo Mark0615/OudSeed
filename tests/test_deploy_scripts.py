@@ -171,3 +171,43 @@ def test_post_run_script_requires_batch_window_and_strict_logs() -> None:
     assert "Missing AI_REPORT_LOG_CREATED_AFTER" in script
     assert "AI_REPORT_LOG_REQUIRE_COMPLETE=true" in script
     assert 'AI_REPORT_LOG_SHOW_ROWS="${AI_REPORT_LOG_SHOW_ROWS:-false}"' in script
+
+
+def _run_mcp_dry_run(env_file: Path) -> subprocess.CompletedProcess[str]:
+    blocked = ("MCP_WORKSPACE_ID", "MCP_ACCOUNT_CURRENCIES")
+    env = {key: value for key, value in os.environ.items() if key not in blocked}
+    return subprocess.run(
+        ["bash", str(ROOT / "deploy" / "deploy_mcp.sh")],
+        cwd=ROOT,
+        env=env | {"DEPLOY_DRY_RUN": "true", "ENV_FILE": str(env_file)},
+        text=True,
+        capture_output=True,
+    )
+
+
+def test_mcp_deploy_dry_run_is_least_privilege_and_hides_values(tmp_path: Path) -> None:
+    """The preview shows the read-only roles without echoing identifiers or secrets."""
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "SMTP_PASSWORD=fake-smtp-password\n"
+        "MCP_WORKSPACE_ID=fake-workspace\n"
+        """MCP_ACCOUNT_CURRENCIES='{"act_0":"USD","act_1":"EUR"}'\n""",
+        encoding="utf-8",
+    )
+    result = _run_mcp_dry_run(env_file)
+
+    assert result.returncode == 0
+    assert "bigquery.dataViewer(dataset:ads_pipeline)" in result.stdout
+    assert "dataEditor" not in result.stdout
+    assert "account_currencies_configured=true" in result.stdout
+    for hidden in ("fake-workspace", "act_0", "fake-smtp-password"):
+        assert hidden not in result.stdout + result.stderr
+
+
+def test_mcp_deploy_requires_a_workspace(tmp_path: Path) -> None:
+    """Without a workspace the script stops before touching GCP."""
+    env_file = tmp_path / ".env"
+    env_file.write_text("", encoding="utf-8")
+    result = _run_mcp_dry_run(env_file)
+    assert result.returncode == 1
+    assert "MCP_WORKSPACE_ID" in result.stderr
