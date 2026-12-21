@@ -1,7 +1,7 @@
 PYTHON ?= .venv/bin/python
 PIP ?= .venv/bin/pip
 
-.PHONY: install install-dev test lint format run refresh-marts per-account-views campaign-pivot-views backfill daily-sync daily-sync-deploy dispatch-reports web web-deploy web-image-build check ai-report-deploy-dry-run ai-report-status ai-report-ready ai-report-preflight ai-report-logs ai-report-post-run ai-report-verify clean
+.PHONY: install install-dev test lint format run refresh-marts per-account-views campaign-pivot-views backfill daily-sync daily-sync-deploy dispatch-reports web web-deploy web-image-build mcp mcp-deploy-dry-run mcp-deploy check ai-report-deploy-dry-run ai-report-status ai-report-ready ai-report-preflight ai-report-logs ai-report-post-run ai-report-verify clean
 
 install:
 	$(PIP) install -r requirements.txt
@@ -63,6 +63,17 @@ dispatch-reports:
 web:
 	@echo "▶ Open http://localhost:8765  (use localhost, NOT 127.0.0.1 — OAuth cookies/redirect require it)"
 	$(PYTHON) -m uvicorn src.web.server:app --host 127.0.0.1 --port 8765 --reload
+
+# Read-only MCP server for Claude (reads real BigQuery). See docs/mcp_server.md
+mcp:
+	$(PYTHON) -m uvicorn src.mcp.app:create_app --factory --host 127.0.0.1 --port 8790
+
+mcp-deploy-dry-run:
+	DEPLOY_DRY_RUN=true bash deploy/deploy_mcp.sh
+
+# Deploys to Cloud Run (touches GCP/billing) - manual/opt-in.
+mcp-deploy:
+	bash deploy/deploy_mcp.sh
 
 # Deploy the web app to Cloud Run (reads .env, touches GCP/billing — manual/opt-in).
 # Full walkthrough: docs/web_deployment_runbook.md

@@ -249,6 +249,11 @@ REFRESH_REPORTING_MARTS=false make run
 Current account-report productization status and operational commands are
 tracked in `docs/web_deployment_runbook.md` and `docs/ai_report_operations_runbook.md`.
 
+## Read-only MCP Server
+
+`src/mcp` lets Claude query the synced data through a custom connector. It is a
+separate, read-only Cloud Run service. See [docs/mcp_server.md](docs/mcp_server.md).
+
 ## AI Report Generation
 
 The AI reporting layer prepares weekly/monthly context from BigQuery reporting marts, sends the prompt to OpenAI's Responses API, and stores the output in `ai_report_logs`.

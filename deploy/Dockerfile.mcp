@@ -1,0 +1,19 @@
+# Read-only MCP server image for Cloud Run. Ships only src/mcp, so none of the
+# sync, web or write code (and none of its credentials) is in this service.
+FROM python:3.11-slim
+
+WORKDIR /app
+
+# Install just what this server imports, at the versions pinned for the repo.
+COPY requirements.txt .
+RUN grep -E '^(fastapi|uvicorn(\[standard\])?|google-cloud-bigquery)==' requirements.txt > mcp.txt \
+    && pip install --no-cache-dir -r mcp.txt
+
+COPY src/__init__.py src/__init__.py
+COPY src/mcp src/mcp
+
+RUN useradd --system --no-create-home mcp
+USER mcp
+
+ENV PORT=8080
+CMD ["sh", "-c", "exec uvicorn src.mcp.app:create_app --factory --host 0.0.0.0 --port ${PORT:-8080}"]

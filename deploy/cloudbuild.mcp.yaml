@@ -1,0 +1,15 @@
+substitutions:
+  _IMAGE_URI: asia-east1-docker.pkg.dev/oudseed/ads-ai-pipeline/oudseed-mcp:latest
+
+steps:
+  - name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - -f
+      - deploy/Dockerfile.mcp
+      - -t
+      - ${_IMAGE_URI}
+      - .
+
+images:
+  - ${_IMAGE_URI}
